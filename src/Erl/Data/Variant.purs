@@ -42,7 +42,7 @@ import Data.Symbol (class IsSymbol, reflectSymbol)
 import Erl.Atom as ErlAtom
 import Erl.Atom.Symbol (Atom, atom, toAtom)
 import Erl.Data.Variant.Internal (class Contractable, class VariantMatchCases) as Exports
-import Erl.Data.Variant.Internal (class Contractable, class VariantMatchCases, class VariantTags, BoundedDict, BoundedEnumDict, VariantCase, VariantRep(..), contractWith, lookup, lookupCardinality, lookupEq, lookupFirst, lookupFromEnum, lookupLast, lookupOrd, lookupPred, lookupSucc, lookupToEnum, matchImpl, unsafeGet, unsafeHas, variantTags)
+import Erl.Data.Variant.Internal (class Contractable, class VariantMatchCases, class VariantTags, BoundedDict, BoundedEnumDict, VariantCase, VariantRep, contractWith, mkVariantRep, variantRepType, variantRepValue, lookup, lookupCardinality, lookupEq, lookupFirst, lookupFromEnum, lookupLast, lookupOrd, lookupPred, lookupSucc, lookupToEnum, matchImpl, unsafeGet, unsafeHas, variantTags)
 import Partial.Unsafe (unsafeCrashWith)
 import Prim.Row as R
 import Prim.Row as Row
@@ -65,7 +65,7 @@ inj
   ⇒ proxy sym
   → a
   → Variant r2
-inj _p value = coerceV $ VariantRep { type: toAtom $ (atom :: Atom sym), value }
+inj _p value = coerceV $ mkVariantRep (toAtom (atom :: Atom sym)) value
   where
   coerceV ∷ VariantRep a → Variant r2
   coerceV = unsafeCoerce
@@ -96,7 +96,7 @@ prj'
   → Either (Variant r1) a
 prj' _p r =
   case coerceV r of
-    VariantRep v | v.type == (toAtom $ (atom :: Atom sym)) → Right v.value
+    v | variantRepType v == (toAtom $ (atom :: Atom sym)) → Right (variantRepValue v)
     _ → Left (coerceR r)
   where
   coerceV ∷ Variant r2 → VariantRep a
@@ -119,7 +119,7 @@ on
   → b
 on _p f g r =
   case coerceV r of
-    VariantRep v | v.type == (toAtom $ (atom :: Atom sym)) → f v.value
+    v | variantRepType v == (toAtom $ (atom :: Atom sym)) → f (variantRepValue v)
     _ → g (coerceR r)
   where
   coerceV ∷ Variant r2 → VariantRep a
@@ -155,7 +155,7 @@ onMatch
   → b
 onMatch r k v =
   case coerceV v of
-    VariantRep v' | unsafeHas v'.type r → unsafeGet v'.type r v'.value
+    v' | unsafeHas (variantRepType v') r → unsafeGet (variantRepType v') r (variantRepValue v')
     _ → k (coerceR v)
 
   where
@@ -176,7 +176,7 @@ onMatch r k v =
 case_ ∷ ∀ a. Variant () → a
 case_ r =
   unsafeCrashWith case unsafeCoerce r of
-    VariantRep v → "Data.Variant: pattern match failure [" <> show v.type <> "]"
+    v → "Data.Variant: pattern match failure [" <> show (variantRepType v) <> "]"
 
 -- | Combinator for exhaustive pattern matching using an `onMatch` case record.
 -- | ```purescript
@@ -233,7 +233,7 @@ contract v =
   contractWith
     (Proxy ∷ Proxy gt)
     (Proxy ∷ Proxy lt)
-    (case coerceV v of VariantRep v' → v'.type)
+    (variantRepType (coerceV v))
     (coerceR v)
   where
   coerceV ∷ ∀ a. Variant gt → VariantRep a
@@ -261,9 +261,9 @@ unvariant
   . Variant r
   → Unvariant r
 unvariant v = case (unsafeCoerce v ∷ VariantRep Unit) of
-  VariantRep o →
+  o →
     Unvariant \f →
-      coerce f { reflectSymbol: const o.type } {} Proxy o.value
+      coerce f { reflectSymbol: const (variantRepType o) } {} Proxy (variantRepValue o)
   where
   coerce
     ∷ ∀ proxy x
@@ -329,14 +329,14 @@ instance boundedVariant ∷ (RL.RowToList r rl, VariantTags rl, VariantEqs rl, V
       dicts = variantBounded (Proxy ∷ Proxy rl)
       coerce = unsafeCoerce ∷ VariantRep VariantCase → Variant r
     in
-      coerce $ VariantRep $ lookupLast (ErlAtom.atom "top") _.top tags dicts
+      coerce $ lookupLast (ErlAtom.atom "top") _.top tags dicts
   bottom =
     let
       tags = variantTags (Proxy ∷ Proxy rl)
       dicts = variantBounded (Proxy ∷ Proxy rl)
       coerce = unsafeCoerce ∷ VariantRep VariantCase → Variant r
     in
-      coerce $ VariantRep $ lookupFirst (ErlAtom.atom "bottom") _.bottom tags dicts
+      coerce $ lookupFirst (ErlAtom.atom "bottom") _.bottom tags dicts
 
 class VariantBoundedEnums :: RL.RowList Type -> Constraint
 class
@@ -450,12 +450,12 @@ instance showVariantCons ∷ (VariantShows rs, Show a) ⇒ VariantShows (RL.Cons
 instance showVariant ∷ (RL.RowToList r rl, VariantTags rl, VariantShows rl) ⇒ Show (Variant r) where
   show v1 =
     let
-      VariantRep v = unsafeCoerce v1 ∷ VariantRep VariantCase
+      v = unsafeCoerce v1 ∷ VariantRep VariantCase
       tags = variantTags (Proxy ∷ Proxy rl)
       shows = variantShows (Proxy ∷ Proxy rl)
-      body = lookup (ErlAtom.atom "show") v.type tags shows v.value
+      body = lookup (ErlAtom.atom "show") (variantRepType v) tags shows (variantRepValue v)
     in
-      "(inj @" <> show v.type <> " " <> body <> ")"
+      "(inj @" <> show (variantRepType v) <> " " <> body <> ")"
 
 -- | This class is part of the machinery for the `Debug (ErlVariant.Variant r)` instance;
 -- | it is not intended to be used directly.

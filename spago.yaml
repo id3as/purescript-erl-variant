@@ -3,6 +3,7 @@ package:
     - debugged
     - either
     - erl-atom
+    - erl-tuples
     - foldable-traversable
     - maybe
     - partial

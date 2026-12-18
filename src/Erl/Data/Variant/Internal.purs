@@ -1,5 +1,8 @@
 module Erl.Data.Variant.Internal
   ( VariantRep(..)
+  , mkVariantRep
+  , variantRepType
+  , variantRepValue
   , VariantCase
   , VariantFCase
   , class VariantTags
@@ -35,16 +38,24 @@ import Data.Maybe as M
 import Data.Symbol (class IsSymbol)
 import Erl.Atom.Symbol (Atom, atom, toAtom)
 import Erl.Atom as ErlAtom
+import Erl.Data.Tuple (Tuple2, fst, snd, tuple2)
 import Partial.Unsafe (unsafeCrashWith)
 import Prim.Row as R
 import Prim.RowList as RL
 import Type.Equality (class TypeEquals)
 import Type.Proxy (Proxy(..))
 
-newtype VariantRep a = VariantRep
-  { type ∷ ErlAtom.Atom
-  , value ∷ a
-  }
+-- | A variant at run time: the Erlang tuple {Tag, Value}, Tag an atom.
+newtype VariantRep a = VariantRep (Tuple2 ErlAtom.Atom a)
+
+mkVariantRep ∷ ∀ a. ErlAtom.Atom → a → VariantRep a
+mkVariantRep t v = VariantRep (tuple2 t v)
+
+variantRepType ∷ ∀ a. VariantRep a → ErlAtom.Atom
+variantRepType (VariantRep t) = fst t
+
+variantRepValue ∷ ∀ a. VariantRep a → a
+variantRepValue (VariantRep t) = snd t
 
 class VariantMatchCases :: RL.RowList Type -> Row Type -> Type -> Constraint
 class VariantMatchCases rl vo b | rl → vo b
@@ -103,8 +114,8 @@ lookupEq
   → VariantRep VariantCase
   → VariantRep VariantCase
   → Boolean
-lookupEq tags eqs (VariantRep v1) (VariantRep v2)
-  | v1.type == v2.type = lookup (ErlAtom.atom "eq") v1.type tags eqs v1.value v2.value
+lookupEq tags eqs v1 v2
+  | variantRepType v1 == variantRepType v2 = lookup (ErlAtom.atom "eq") (variantRepType v1) tags eqs (variantRepValue v1) (variantRepValue v2)
   | otherwise = false
 
 lookupOrd
@@ -113,9 +124,9 @@ lookupOrd
   → VariantRep VariantCase
   → VariantRep VariantCase
   → Ordering
-lookupOrd tags ords (VariantRep v1) (VariantRep v2) =
-  case compare v1.type v2.type of
-    EQ → lookup (ErlAtom.atom "compare") v1.type tags ords v1.value v2.value
+lookupOrd tags ords v1 v2 =
+  case compare (variantRepType v1) (variantRepType v2) of
+    EQ → lookup (ErlAtom.atom "compare") (variantRepType v1) tags ords (variantRepValue v1) (variantRepValue v2)
     cp → cp
 
 lookup
@@ -139,11 +150,11 @@ lookupLast
   → (a → b)
   → L.List ErlAtom.Atom
   → L.List a
-  → { type ∷ ErlAtom.Atom, value ∷ b }
+  → VariantRep b
 lookupLast name f = go
   where
   go = case _, _ of
-    L.Cons t L.Nil, L.Cons x L.Nil → { type: t, value: f x }
+    L.Cons t L.Nil, L.Cons x L.Nil → mkVariantRep t (f x)
     L.Cons _ ts, L.Cons _ xs → go ts xs
     _, _ → impossible name
 
@@ -153,11 +164,11 @@ lookupFirst
   → (a → b)
   → L.List ErlAtom.Atom
   → L.List a
-  → { type ∷ ErlAtom.Atom, value ∷ b }
+  → VariantRep b
 lookupFirst name f = go
   where
   go = case _, _ of
-    L.Cons t _, L.Cons x _ → { type: t, value: f x }
+    L.Cons t _, L.Cons x _ → mkVariantRep t (f x)
     _, _ → impossible name
 
 lookupPred
@@ -167,23 +178,23 @@ lookupPred
   → L.List (BoundedDict a)
   → L.List (BoundedEnumDict a)
   → Maybe (VariantRep a)
-lookupPred (VariantRep rep) = go1
+lookupPred rep = go1
   where
   go1 = case _, _, _ of
     L.Cons t1 ts1, L.Cons b1 bs1, L.Cons d1 ds1
-      | t1 == rep.type →
-          case d1.pred rep.value of
+      | t1 == (variantRepType rep) →
+          case d1.pred (variantRepValue rep) of
             Nothing → Nothing
-            Just z → Just $ VariantRep { type: rep.type, value: z }
+            Just z → Just $ mkVariantRep (variantRepType rep) z
       | otherwise → go2 t1 b1 d1 ts1 bs1 ds1
     _, _, _ → impossible (ErlAtom.atom "pred")
 
   go2 t1 b1 _ = case _, _, _ of
     L.Cons t2 ts2, L.Cons b2 bs2, L.Cons d2 ds2
-      | t2 == rep.type →
-          case d2.pred rep.value of
-            Nothing → Just $ VariantRep { type: t1, value: b1.top }
-            Just z → Just $ VariantRep { type: rep.type, value: z }
+      | t2 == (variantRepType rep) →
+          case d2.pred (variantRepValue rep) of
+            Nothing → Just $ mkVariantRep t1 b1.top
+            Just z → Just $ mkVariantRep (variantRepType rep) z
       | otherwise → go2 t2 b2 d2 ts2 bs2 ds2
     _, _, _ → impossible (ErlAtom.atom "pred")
 
@@ -194,15 +205,15 @@ lookupSucc
   → L.List (BoundedDict a)
   → L.List (BoundedEnumDict a)
   → Maybe (VariantRep a)
-lookupSucc (VariantRep rep) = go
+lookupSucc rep = go
   where
   go = case _, _, _ of
     L.Cons t1 ts1, L.Cons _ bs1, L.Cons d1 ds1
-      | t1 == rep.type →
-          case d1.succ rep.value of
-            Just z → Just $ VariantRep { type: t1, value: z }
+      | t1 == (variantRepType rep) →
+          case d1.succ (variantRepValue rep) of
+            Just z → Just $ mkVariantRep t1 z
             Nothing → case ts1, bs1 of
-              L.Cons t2 _, L.Cons b2 _ → Just $ VariantRep { type: t2, value: b2.bottom }
+              L.Cons t2 _, L.Cons b2 _ → Just $ mkVariantRep t2 b2.bottom
               _, _ → Nothing
       | otherwise → go ts1 bs1 ds1
     _, _, _ → impossible (ErlAtom.atom "succ")
@@ -223,11 +234,11 @@ lookupFromEnum
   → L.List ErlAtom.Atom
   → L.List (BoundedEnumDict a)
   → Int
-lookupFromEnum (VariantRep rep) = go 0
+lookupFromEnum rep = go 0
   where
   go acc = case _, _ of
     L.Cons t ts, L.Cons d ds
-      | t == rep.type → acc + d.fromEnum rep.value
+      | t == (variantRepType rep) → acc + d.fromEnum (variantRepValue rep)
       | otherwise → go (acc + d.cardinality) ts ds
     _, _ → impossible (ErlAtom.atom "fromEnum")
 
@@ -243,7 +254,7 @@ lookupToEnum = go
     L.Cons t ts, L.Cons d ds
       | d.cardinality > ix →
           case d.toEnum ix of
-            Just a → Just $ VariantRep { type: t, value: a }
+            Just a → Just $ mkVariantRep t a
             _ → Nothing
       | otherwise → go (ix - d.cardinality) ts ds
     _, _ → Nothing

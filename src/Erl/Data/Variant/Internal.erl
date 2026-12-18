@@ -5,7 +5,7 @@
         , unsafeHas/2
         ]).
 
-matchImpl(Fns, #{type := Type, value := Value}) ->
+matchImpl(Fns, {Type, Value}) ->
     Fn = maps:get(Type, Fns),
     Fn(Value).
 
